@@ -4,6 +4,8 @@ data/
 DATA/*
 data/*
 
+cnn_mlp/outputs/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

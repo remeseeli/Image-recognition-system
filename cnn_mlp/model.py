@@ -1,131 +1,143 @@
+"""CNN + MLP multi-task architecture for CCPD2019 license plate recognition.
+
+Combines a custom 4-block Convolutional Neural Network (CNN) feature extractor
+with a 2-hidden-layer Multi-Layer Perceptron (MLP) before branching into:
+    1. A bounding-box regression head (4 normalized coordinates in [0, 1])
+    2. Seven character classification heads (one per license plate position)
+
+Designed to share the exact same input/output interface as the base CNN model
+in cnn/ so both models can be compared fairly on the same splits and metrics.
+
+Eeli Remes
+"""
+from pathlib import Path
+import sys
+
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-import torchvision
-import torchvision.transforms as transforms
-import matplotlib.pyplot as plt
-import numpy as np
 
-# Code adapted from github.com/patrickloeber/pytorchTutorial/blob/master/14_cnn.py ,via MIT License, Copyright (c) 2020 Patrick Loeber
+# Ensure repo root is importable whether run as `python -m cnn_mlp.model`
+# or directly as `python cnn_mlp/model.py`
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-# Device configuration
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-# Hyper-parameters 
-num_epochs = 5
-batch_size = 4
-learning_rate = 0.001
-
-# dataset has PILImage images of range [0, 1]. 
-# We transform them to Tensors of normalized range [-1, 1]
-transform = transforms.Compose(
-    [transforms.ToTensor(),
-     transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))])
-
-# CIFAR10: 60000 32x32 color images in 10 classes, with 6000 images per class
-train_dataset = torchvision.datasets.CIFAR10(root='./data', train=True,
-                                        download=True, transform=transform)
-
-test_dataset = torchvision.datasets.CIFAR10(root='./data', train=False,
-                                       download=True, transform=transform)
-
-train_loader = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size,
-                                          shuffle=True)
-
-test_loader = torch.utils.data.DataLoader(test_dataset, batch_size=batch_size,
-                                         shuffle=False)
-
-classes = ('plane', 'car', 'bird', 'cat',
-           'deer', 'dog', 'frog', 'horse', 'ship', 'truck')
-
-def imshow(img):
-    img = img / 2 + 0.5  # unnormalize
-    npimg = img.numpy()
-    plt.imshow(np.transpose(npimg, (1, 2, 0)))
-    plt.show()
+from decode import NUM_CLASSES
 
 
-# get some random training images
-dataiter = iter(train_loader)
-images, labels = next(dataiter)
+class ConvBlock(nn.Module):
+    """Basic CNN building block: Conv2d -> BatchNorm2d -> ReLU -> MaxPool2d.
 
-# show images
-imshow(torchvision.utils.make_grid(images))
+    Halves spatial height and width while projecting to `out_channels`.
+    """
 
-class ConvNet(nn.Module):
-    def __init__(self):
-        super(ConvNet, self).__init__()
-        self.conv1 = nn.Conv2d(3, 6, 5)
-        self.pool = nn.MaxPool2d(2, 2)
-        self.conv2 = nn.Conv2d(6, 16, 5)
-        self.fc1 = nn.Linear(16 * 5 * 5, 120)
-        self.fc2 = nn.Linear(120, 84)
-        self.fc3 = nn.Linear(84, 10)
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.block = nn.Sequential(
+            nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+        )
 
     def forward(self, x):
-        # -> n, 3, 32, 32
-        x = self.pool(F.relu(self.conv1(x)))  # -> n, 6, 14, 14
-        x = self.pool(F.relu(self.conv2(x)))  # -> n, 16, 5, 5
-        x = x.view(-1, 16 * 5 * 5)            # -> n, 400
-        x = F.relu(self.fc1(x))               # -> n, 120
-        x = F.relu(self.fc2(x))               # -> n, 84
-        x = self.fc3(x)                       # -> n, 10
-        return x
+        return self.block(x)
 
 
-model = ConvNet().to(device)
+class CNNMLPNet(nn.Module):
+    """Custom CNN + MLP network for joint plate localization and recognition.
 
-criterion = nn.CrossEntropyLoss()
-optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
+    Architecture:
+        Input: (B, 3, 256, 256)
+        CNN backbone:
+            ConvBlock(3 -> 32)    -> (B, 32, 128, 128)
+            ConvBlock(32 -> 64)   -> (B, 64, 64, 64)
+            ConvBlock(64 -> 128)  -> (B, 128, 32, 32)
+            ConvBlock(128 -> 256) -> (B, 256, 16, 16)
+            AdaptiveAvgPool2d(4)  -> (B, 256, 4, 4)  [preserves coarse 4x4 layout]
+            Flatten               -> (B, 4096)
+        MLP neck (added compared to the base CNN):
+            Linear(4096 -> 512) -> BatchNorm1d -> ReLU -> Dropout
+            Linear(512 -> 256)  -> BatchNorm1d -> ReLU -> Dropout
+        Output heads:
+            bbox_head:  Linear(256 -> 4) + Sigmoid -> (B, 4) in [0, 1]
+            char_heads: 7x Linear(256 -> NUM_CLASSES[i]) -> list of 7 (B, C_i) tensors
+    """
 
-n_total_steps = len(train_loader)
-for epoch in range(num_epochs):
-    for i, (images, labels) in enumerate(train_loader):
-        # origin shape: [4, 3, 32, 32] = 4, 3, 1024
-        # input_layer: 3 input channels, 6 output channels, 5 kernel size
-        images = images.to(device)
-        labels = labels.to(device)
+    def __init__(self, num_classes=NUM_CLASSES, dropout=0.3):
+        super().__init__()
+        self.num_classes = list(num_classes)
 
-        # Forward pass
-        outputs = model(images)
-        loss = criterion(outputs, labels)
+        # 1. CNN feature extractor (extracts visual features & edges/characters)
+        self.backbone = nn.Sequential(
+            ConvBlock(3, 32),
+            ConvBlock(32, 64),
+            ConvBlock(64, 128),
+            ConvBlock(128, 256),
+        )
 
-        # Backward and optimize
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
+        # Keep a 4x4 spatial grid instead of 1x1 so position info (where the plate
+        # is located and left-to-right character order) is not averaged away.
+        self.pool = nn.AdaptiveAvgPool2d((4, 4))
+        self.flatten = nn.Flatten()
+        flat_dim = 256 * 4 * 4  # 4096
 
-        if (i+1) % 2000 == 0:
-            print (f'Epoch [{epoch+1}/{num_epochs}], Step [{i+1}/{n_total_steps}], Loss: {loss.item():.4f}')
+        # 2. MLP neck (learns deeper non-linear combinations of spatial features)
+        self.mlp = nn.Sequential(
+            nn.Linear(flat_dim, 512),
+            nn.BatchNorm1d(512),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(512, 256),
+            nn.BatchNorm1d(256),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+        )
 
-print('Finished Training')
-PATH = './cnn.pth'
-torch.save(model.state_dict(), PATH)
+        # 3. Multi-task output heads
+        # Bounding box regression head: [x1, y1, x2, y2] normalized to [0, 1]
+        self.bbox_head = nn.Linear(256, 4)
 
-with torch.no_grad():
-    n_correct = 0
-    n_samples = 0
-    n_class_correct = [0 for i in range(10)]
-    n_class_samples = [0 for i in range(10)]
-    for images, labels in test_loader:
-        images = images.to(device)
-        labels = labels.to(device)
-        outputs = model(images)
-        # max returns (value ,index)
-        _, predicted = torch.max(outputs, 1)
-        n_samples += labels.size(0)
-        n_correct += (predicted == labels).sum().item()
-        
-        for i in range(batch_size):
-            label = labels[i]
-            pred = predicted[i]
-            if (label == pred):
-                n_class_correct[label] += 1
-            n_class_samples[label] += 1
+        # Seven character classification heads (province, letter, 5x alphanumeric)
+        self.char_heads = nn.ModuleList(
+            [nn.Linear(256, n_cls) for n_cls in self.num_classes]
+        )
 
-    acc = 100.0 * n_correct / n_samples
-    print(f'Accuracy of the network: {acc} %')
+    def forward(self, x):
+        """Forward pass.
 
-    for i in range(10):
-        acc = 100.0 * n_class_correct[i] / n_class_samples[i]
-        print(f'Accuracy of {classes[i]}: {acc} %')
+        Args:
+            x (FloatTensor): Batch of vehicle images, shape (B, 3, H, W).
+
+        Returns:
+            pred_bbox (FloatTensor): Predicted normalized [x1, y1, x2, y2], shape (B, 4).
+            pred_chars (list[FloatTensor]): 7 logit tensors of shape (B, NUM_CLASSES[i]).
+        """
+        features = self.backbone(x)
+        features = self.pool(features)
+        features = self.flatten(features)
+        embedding = self.mlp(features)
+
+        pred_bbox = torch.sigmoid(self.bbox_head(embedding))
+        pred_chars = [head(embedding) for head in self.char_heads]
+        return pred_bbox, pred_chars
+
+
+def count_parameters(model):
+    """Return the number of trainable parameters in a PyTorch model."""
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
+# Smoke test: verify forward pass shapes and compatibility with dataset.py & decode.py
+if __name__ == "__main__":
+    from decode import decode_logits
+
+    model = CNNMLPNet()
+    dummy_images = torch.randn(4, 3, 256, 256)
+    pred_bbox, pred_chars = model(dummy_images)
+
+    print(f"Trainable parameters: {count_parameters(model):,}")
+    print("Input shape:", tuple(dummy_images.shape))
+    print("Pred bbox shape:", tuple(pred_bbox.shape), "range:", (pred_bbox.min().item(), pred_bbox.max().item()))
+    print("Pred char head shapes:", [tuple(logits.shape) for logits in pred_chars])
+    print("Sample decoded predictions (untrained):", decode_logits(pred_chars))
