@@ -5,6 +5,7 @@ and reproducible train/validation/test DataLoader creation for both models (cnn/
 Eeli Remes
 """
 from pathlib import Path
+import random
 from PIL import Image
 import torch
 from torch.utils.data import Dataset, DataLoader
@@ -29,7 +30,7 @@ class CCPDDataset(Dataset):
         target_bbox (FloatTensor): shape (4,), normalized [x1, y1, x2, y2] in [0,1]
         target_chars (LongTensor): shape (7,), integer class IDs for the 7 plate characters
     """
-    def __init__(self, root_dir, split_file, transform=None, max_samples=None):
+    def __init__(self, root_dir, split_file, transform=None, max_samples=None, seeded_subsample=True, seed=42):
         self.root_dir = Path(root_dir)
         self.transform = transform
 
@@ -41,7 +42,10 @@ class CCPDDataset(Dataset):
                 if cleaned: # skips empty lines ("" is False)
                     lines.append(cleaned)
 
-        if max_samples is not None: # If max_samples is defined, slice dataset to e.g. 5000 entries. Useful for fast testing
+        if max_samples is not None and max_samples < len(lines): # Deterministic shuffle before slicing so subsamples cover all CCPD subsets
+            if seeded_subsample:
+                rng = random.Random(seed)
+                rng.shuffle(lines)
             lines = lines[:max_samples]
 
         # Gets the image paths (train / val / test) as pathlib.Path objects, in format: WindowsPath('DATA/CCPD2019/ccpd_base/009... -13.jpg') 
@@ -106,19 +110,45 @@ def get_dataloaders(
     max_train=DEFAULT_MAX_TRAIN,
     max_val=DEFAULT_MAX_VAL,
     max_test=DEFAULT_MAX_TEST,
-    seed=42 # Set seed for reproducibility
+    seeded_subsample=True,
+    num_workers=0,
+    pin_memory=False,
+    seed=42, # Set seed for reproducibility
 ):
     """Build train, validation and test DataLoaders from the CCPD splits."""
     train_tf, eval_tf = get_transforms(img_size)
-    train_ds = CCPDDataset(root_dir, "train.txt", transform=train_tf, max_samples=max_train)
-    val_ds = CCPDDataset(root_dir, "val.txt", transform=eval_tf, max_samples=max_val)
-    test_ds = CCPDDataset(root_dir, "test.txt", transform=eval_tf, max_samples=max_test)
+    train_ds = CCPDDataset(root_dir, "train.txt", transform=train_tf, max_samples=max_train, seeded_subsample=seeded_subsample, seed=seed)
+    val_ds = CCPDDataset(root_dir, "val.txt", transform=eval_tf, max_samples=max_val, seeded_subsample=seeded_subsample, seed=seed)
+    test_ds = CCPDDataset(root_dir, "test.txt", transform=eval_tf, max_samples=max_test, seeded_subsample=seeded_subsample, seed=seed)
 
     # Set generator with seed
     gen = torch.Generator().manual_seed(seed)
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=gen) # Shuffle to avoid overfitting or learning because of sorted attributes
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
-    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False) 
+    use_persistent = num_workers > 0  # PyTorch requires num_workers > 0 when persistent_workers=True
+    train_loader = DataLoader(
+        train_ds,
+        batch_size=batch_size,
+        shuffle=True,
+        generator=gen,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=use_persistent,
+    ) # Shuffle to avoid overfitting or learning because of sorted attributes
+    val_loader = DataLoader(
+        val_ds,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=use_persistent,
+    )
+    test_loader = DataLoader(
+        test_ds,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=use_persistent,
+    )
 
     return train_loader, val_loader, test_loader
 
