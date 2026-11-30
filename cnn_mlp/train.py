@@ -110,10 +110,13 @@ def run_epoch(
     char_criterion,
     bbox_weight,
     optimizer=None,
+    scaler=None,
+    use_amp=False,
 ):
     """Run one training or validation epoch and return aggregated metrics."""
     is_train = optimizer is not None
     model.train() if is_train else model.eval()
+    non_blocking = device.type == "cuda"
 
     total_samples = 0
     sum_loss = 0.0
@@ -127,27 +130,33 @@ def run_epoch(
     context = torch.enable_grad() if is_train else torch.no_grad()
     with context:
         for images, target_bbox, target_chars in loader:
-            images = images.to(device)
-            target_bbox = target_bbox.to(device)
-            target_chars = target_chars.to(device)
+            images = images.to(device, non_blocking=non_blocking)
+            target_bbox = target_bbox.to(device, non_blocking=non_blocking)
+            target_chars = target_chars.to(device, non_blocking=non_blocking)
 
             if is_train:
-                optimizer.zero_grad()
+                optimizer.zero_grad(set_to_none=True)
 
-            pred_bbox, pred_chars = model(images)
-            loss, bbox_loss, char_loss = compute_multitask_loss(
-                pred_bbox,
-                pred_chars,
-                target_bbox,
-                target_chars,
-                bbox_criterion,
-                char_criterion,
-                bbox_weight,
-            )
+            with torch.amp.autocast(device_type=device.type, enabled=use_amp):
+                pred_bbox, pred_chars = model(images)
+                loss, bbox_loss, char_loss = compute_multitask_loss(
+                    pred_bbox,
+                    pred_chars,
+                    target_bbox,
+                    target_chars,
+                    bbox_criterion,
+                    char_criterion,
+                    bbox_weight,
+                )
 
             if is_train:
-                loss.backward()
-                optimizer.step()
+                if use_amp and scaler is not None:
+                    scaler.scale(loss).backward()
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    optimizer.step()
 
             batch_size = images.size(0)
             total_samples += batch_size
@@ -155,8 +164,8 @@ def run_epoch(
             sum_bbox_loss += bbox_loss.item() * batch_size
             sum_char_loss += char_loss.item() * batch_size
 
-            # Localization metric: mean IoU
-            sum_iou += compute_batch_iou(pred_bbox.detach(), target_bbox).sum().item()
+            # Localization metric: mean IoU (cast to FP32 to avoid FP16 precision issues)
+            sum_iou += compute_batch_iou(pred_bbox.detach().float(), target_bbox).sum().item()
 
             # Recognition metrics: character accuracy & complete-plate accuracy
             pred_ids = torch.stack(
@@ -249,8 +258,34 @@ def parse_args():
         default=10.0,
         help="Weight multiplier for bounding-box SmoothL1Loss",
     )
-    parser.add_argument("--max-train", type=int, default=DEFAULT_MAX_TRAIN, help="Max train samples")
-    parser.add_argument("--max-val", type=int, default=DEFAULT_MAX_VAL, help="Max val samples")
+    parser.add_argument(
+        "--max-train",
+        type=int,
+        default=DEFAULT_MAX_TRAIN,
+        help="Max train samples (<= 0 uses full split)",
+    )
+    parser.add_argument(
+        "--max-val",
+        type=int,
+        default=DEFAULT_MAX_VAL,
+        help="Max val samples (<= 0 uses full split)",
+    )
+    parser.add_argument(
+        "--full-splits",
+        action="store_true",
+        help="Use 100%% of train.txt and val.txt (ignores --max-train / --max-val)",
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=4,
+        help="DataLoader worker processes (0 for single-process loading)",
+    )
+    parser.add_argument(
+        "--no-amp",
+        action="store_true",
+        help="Disable CUDA automatic mixed precision (FP16)",
+    )
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     parser.add_argument(
         "--output-dir",
@@ -268,14 +303,22 @@ def main():
         torch.cuda.manual_seed_all(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_amp = (device.type == "cuda") and (not args.no_amp)
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True  # Faster conv kernels for fixed 256x256 inputs
+
+    max_train = None if (args.full_splits or args.max_train <= 0) else args.max_train
+    max_val = None if (args.full_splits or args.max_val <= 0) else args.max_val
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     # Load ONLY train and validation splits (test split stays untouched until final eval)
     train_loader, val_loader, _ = get_dataloaders(
         batch_size=args.batch_size,
-        max_train=args.max_train,
-        max_val=args.max_val,
+        max_train=max_train,
+        max_val=max_val,
         max_test=DEFAULT_MAX_TEST,
+        num_workers=args.num_workers,
+        pin_memory=(device.type == "cuda"),
         seed=args.seed,
     )
 
@@ -288,8 +331,9 @@ def main():
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.5, patience=3
     )
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-    print(f"Device: {device}")
+    print(f"Device: {device} (AMP: {use_amp}, workers: {args.num_workers})")
     print(f"Model: CNNMLPNet ({count_parameters(model):,} trainable parameters)")
     print(
         f"Samples: train={len(train_loader.dataset)}, val={len(val_loader.dataset)} "
@@ -313,6 +357,8 @@ def main():
             char_criterion,
             args.bbox_weight,
             optimizer=optimizer,
+            scaler=scaler,
+            use_amp=use_amp,
         )
         val_metrics = run_epoch(
             model,
@@ -322,6 +368,8 @@ def main():
             char_criterion,
             args.bbox_weight,
             optimizer=None,
+            scaler=None,
+            use_amp=use_amp,
         )
 
         scheduler.step(val_metrics["loss"])
@@ -349,8 +397,10 @@ def main():
                         "lr": args.lr,
                         "weight_decay": args.weight_decay,
                         "bbox_weight": args.bbox_weight,
-                        "max_train": args.max_train,
-                        "max_val": args.max_val,
+                        "max_train": max_train,
+                        "max_val": max_val,
+                        "num_workers": args.num_workers,
+                        "use_amp": use_amp,
                         "seed": args.seed,
                     },
                 },
