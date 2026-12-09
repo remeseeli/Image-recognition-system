@@ -9,7 +9,8 @@ import torch
 import torch.nn as nn
 
 class PlateLocator(nn.Module):
-    """Lightweight CNN for license plate localization.
+    """Lightweight CNN for license plate localization. (365,668 parameters) = layers: 4 conv + 2 linear.
+    (Antigravity suggested this lighweight arhitecture)
 
     Input:
         x: FloatTensor of shape (B, 3, 256, 256), pixel values normalized to [-1, 1].
@@ -77,7 +78,7 @@ class PlateLocator(nn.Module):
         bbox = self.regressor(x)
         return bbox
 
-# Quick standalone test to verify input/output shapes without training
+# Quick test to verify input/output shapes without training
 if __name__ == "__main__":
     model = PlateLocator()
     dummy_batch = torch.randn(4, 3, 256, 256)  # fake batch of 4 images matching dataset.py
