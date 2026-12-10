@@ -29,11 +29,11 @@ from cnn.utils import compute_iou
 
 
 # Hyperparameters
-MAX_TRAIN = 1000      # number of training images (~32 batches per epoch)
-MAX_VAL   = 200       # number of validation images
-MAX_TEST  = 200       # number of test images
+MAX_TRAIN = 7000      # number of training images (~32 batches per epoch)
+MAX_VAL   = 1500      # number of validation images
+MAX_TEST  = 1500      # number of test images
 
-NUM_EPOCHS    = 10    # how many full passes through the training images
+NUM_EPOCHS    = 20    # how many full passes through the training images
 BATCH_SIZE    = 32    # how many images the model looks at per weight update
 LEARNING_RATE = 1e-3  # step size for weight updates (0.001 is standard for Adam)
 DROPOUT       = 0.3   # dropout rate passed into PlateLocator
@@ -101,7 +101,7 @@ def main():
     model = PlateLocator(dropout=DROPOUT).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE) #It upddates the weights of the model
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="max", factor=0.5, patience=2
+        optimizer, mode="max", factor=0.5, patience=3
     )
 
     # Save the best practice weights and training logs
@@ -135,7 +135,7 @@ def main():
             n_train += bs
 
             # Print live progress every 10 batches with their loss for tracking
-            if step % 10 == 0 or step == len(train_loader):
+            if step % 50 == 0 or step == len(train_loader):
                 print(
                     f"  Epoch {epoch:02d} | Batch {step:02d}/{len(train_loader)} | "
                     f"Batch Loss: {loss.item():.4f}"

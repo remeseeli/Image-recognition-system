@@ -1,0 +1,35 @@
+1. training parameters (lightweight)
+
+MAX_TRAIN = 1000      
+MAX_VAL   = 200       
+MAX_TEST  = 200     
+
+NUM_EPOCHS    = 10 
+BATCH_SIZE    = 32   
+LEARNING_RATE = 1e-3  
+DROPOUT       = 0.3   
+SEED          = 42
+
+patience=2 (line 104)
+
+step % 10 == 0 (line 138) (for terminal output)
+
+2. training parameters (7000/1500/1500):
+
+MAX_TRAIN = 7000      
+MAX_VAL   = 1500       
+MAX_TEST  = 1500    
+
+NUM_EPOCHS    = 20 
+BATCH_SIZE    = 32   
+LEARNING_RATE = 1e-3  
+DROPOUT       = 0.3   
+SEED          = 42
+
+patience=3 (line 104)
+
+step % 50 == 0 (line 138) (for terminal output)
+
+Test Results -> Loss: 0.1992 | Mean IoU: 0.6032 | IoU>=0.5: 69.9% | Speed: 18.12 ms/img  
+                validation: 96.7% accuracy, test: 69.9% accuracy
+no overliffting dropout could be set to 1 from 3 for improvement
