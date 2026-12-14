@@ -16,6 +16,8 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
+import random
+import torchvision.transforms.functional as TF
 
 # Add the repo root to sys.path so Python can find dataset.py and the cnn/ package
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -33,9 +35,9 @@ MAX_TRAIN = 7000      # number of training images (~32 batches per epoch)
 MAX_VAL   = 1500      # number of validation images
 MAX_TEST  = 1500      # number of test images
 
-NUM_EPOCHS    = 15    # how many full passes through the training images
-BATCH_SIZE    = 32    # how many images the model looks at per weight update
-LEARNING_RATE = 3e-4  # step size for weight updates (0.001 is standard for Adam)
+NUM_EPOCHS    = 35    # how many full passes through the training images
+BATCH_SIZE    = 64    # how many images the model looks at per weight update
+LEARNING_RATE = 1e-3  # step size for weight updates (0.001 is standard for Adam)
 DROPOUT       = 0.1   # dropout rate passed into PlateLocator
 SEED          = 42    # fixes randomness so runs are reproducible
 
@@ -100,8 +102,8 @@ def main():
     # Build the model + Adam optimizer + learning-rate scheduler
     model = PlateLocator(dropout=DROPOUT).to(device)
     # Load the old weights for fine tuning
-    old_weights = Path(__file__).resolve().parent / "locator.pth"
-    model.load_state_dict(torch.load(old_weights, map_location=device, weights_only=True))
+    #old_weights = Path(__file__).resolve().parent / "locator.pth"
+    #model.load_state_dict(torch.load(old_weights, map_location=device, weights_only=True))
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE, weight_decay=1e-4) #It upddates the weights of the model
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="max", factor=0.5, patience=3
@@ -109,8 +111,8 @@ def main():
 
     # Save the best practice weights and training logs
     cnn_dir = Path(__file__).resolve().parent
-    weights_path = cnn_dir / "locator_v2.pth"
-    history_path = cnn_dir / "locatorhistory_v2.json"
+    weights_path = cnn_dir / "locator_v3.pth"
+    history_path = cnn_dir / "locatorhistory_v3.json"
 
     best_val_iou = -1.0
     history = {"train_loss": [], "val_loss": [], "val_mean_iou": [], "val_acc_iou50": []}
@@ -124,6 +126,10 @@ def main():
         n_train = 0
 
         for step, (images, target_bboxes, _) in enumerate(train_loader, start=1):
+            # Randomly blur 35% of training batches so the model handles ccpd_blur test images
+            if random.random() < 0.35:
+                images = TF.gaussian_blur(images, kernel_size=random.choice([3, 5]))
+            
             images = images.to(device)
             target_bboxes = target_bboxes.to(device)
  
