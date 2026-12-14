@@ -33,3 +33,32 @@ step % 50 == 0 (line 138) (for terminal output)
 Test Results -> Loss: 0.1992 | Mean IoU: 0.6032 | IoU>=0.5: 69.9% | Speed: 18.12 ms/img  
                 validation: 96.7% accuracy, test: 69.9% accuracy
 no overliffting dropout could be set to 1 from 3 for improvement
+
+2. training parameters (7000/1500/1500) fine tune the last :
+
+lower dropout cuz the model is underlifting
+
+set the number of epoch 30  
+
+Change smooth_l1 + 0.5 * iou_loss → smooth_l1 + 1.0 * iou_loss (line 50)
+
+add weight_decay=1e-4 to adam optimizer
+
+MAX_TRAIN = 7000      
+MAX_VAL   = 1500       
+MAX_TEST  = 1500    
+
+NUM_EPOCHS    = 15
+BATCH_SIZE    = 32   
+LEARNING_RATE = 3e-4  
+DROPOUT       = 0.3   
+SEED          = 42
+
+patience=3 (line 104)
+
+step % 50 == 0 (line 138) (for terminal output)
+
+resutls:
+Training finished in 38.6 min | Best Val Mean IoU: 0.8196
+Test Results -> Loss: 0.3556 | Mean IoU: 0.6450 | IoU>=0.5: 77.8% | Speed: 13.99 ms/img (fromula changed: smooth_l1 + 0.5 * iou_loss → smooth_l1 + 1.0 * iou_loss)
+                validation: 99.3% accuracy, test: 77.8% accuracy

@@ -33,10 +33,10 @@ MAX_TRAIN = 7000      # number of training images (~32 batches per epoch)
 MAX_VAL   = 1500      # number of validation images
 MAX_TEST  = 1500      # number of test images
 
-NUM_EPOCHS    = 20    # how many full passes through the training images
+NUM_EPOCHS    = 15    # how many full passes through the training images
 BATCH_SIZE    = 32    # how many images the model looks at per weight update
-LEARNING_RATE = 1e-3  # step size for weight updates (0.001 is standard for Adam)
-DROPOUT       = 0.3   # dropout rate passed into PlateLocator
+LEARNING_RATE = 3e-4  # step size for weight updates (0.001 is standard for Adam)
+DROPOUT       = 0.1   # dropout rate passed into PlateLocator
 SEED          = 42    # fixes randomness so runs are reproducible
 
 
@@ -47,7 +47,7 @@ def bbox_loss(pred_boxes, target_boxes):
     smooth_l1 = F.smooth_l1_loss(pred_boxes, target_boxes)
     # (1 - IoU) directly rewards higher box overlap
     iou_loss = 1.0 - compute_iou(pred_boxes, target_boxes).mean()
-    return smooth_l1 + 0.5 * iou_loss
+    return smooth_l1 + 1.0 * iou_loss
 
 
 # 3. Evaluation loop for validation and test
@@ -99,15 +99,18 @@ def main():
 
     # Build the model + Adam optimizer + learning-rate scheduler
     model = PlateLocator(dropout=DROPOUT).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE) #It upddates the weights of the model
+    # Load the old weights for fine tuning
+    old_weights = Path(__file__).resolve().parent / "locator.pth"
+    model.load_state_dict(torch.load(old_weights, map_location=device, weights_only=True))
+    optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE, weight_decay=1e-4) #It upddates the weights of the model
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="max", factor=0.5, patience=3
     )
 
     # Save the best practice weights and training logs
     cnn_dir = Path(__file__).resolve().parent
-    weights_path = cnn_dir / "locator.pth"
-    history_path = cnn_dir / "locatorhistory.json"
+    weights_path = cnn_dir / "locator_v2.pth"
+    history_path = cnn_dir / "locatorhistory_v2.json"
 
     best_val_iou = -1.0
     history = {"train_loss": [], "val_loss": [], "val_mean_iou": [], "val_acc_iou50": []}
