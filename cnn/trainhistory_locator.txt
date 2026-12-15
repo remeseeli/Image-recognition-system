@@ -77,6 +77,8 @@ DROPOUT       = 0.1   # dropout rate passed into PlateLocator
 if random.random() < 0.35:
     images = TF.gaussian_blur(images, kernel_size=random.choice([3, 5]))
 
+added Gaussian blur during training (blurring 35% of training batches)
+
 
 resluts:
 Training finished in 71.4 min | Best Val Mean IoU: 0.8408
