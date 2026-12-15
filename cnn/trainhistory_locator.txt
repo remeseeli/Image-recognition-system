@@ -76,3 +76,9 @@ DROPOUT       = 0.1   # dropout rate passed into PlateLocator
 # Randomly blur 35% of training batches so the model handles ccpd_blur test images
 if random.random() < 0.35:
     images = TF.gaussian_blur(images, kernel_size=random.choice([3, 5]))
+
+
+resluts:
+Training finished in 71.4 min | Best Val Mean IoU: 0.8408
+Test Results -> Loss: 0.3389 | Mean IoU: 0.6877 | IoU>=0.5: 84.3% | Speed: 11.53 ms/img
+                validation: 99.7% accuracy, test: 84.3% accuracy
