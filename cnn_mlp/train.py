@@ -34,6 +34,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from dataset import (
     DEFAULT_BATCH_SIZE,
+    DEFAULT_IMG_SIZE,
     DEFAULT_MAX_TEST,
     DEFAULT_MAX_TRAIN,
     DEFAULT_MAX_VAL,
@@ -138,7 +139,11 @@ def run_epoch(
                 optimizer.zero_grad(set_to_none=True)
 
             with torch.amp.autocast(device_type=device.type, enabled=use_amp):
-                pred_bbox, pred_chars = model(images)
+                # Teacher-force RoI Align with ground-truth boxes during training;
+                # use predicted boxes (bbox=None) during validation for true end-to-end metrics
+                pred_bbox, pred_chars = model(
+                    images, bbox=target_bbox if is_train else None
+                )
                 loss, bbox_loss, char_loss = compute_multitask_loss(
                     pred_bbox,
                     pred_chars,
@@ -249,6 +254,12 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Train CNN+MLP license plate model")
     parser.add_argument("--epochs", type=int, default=20, help="Number of training epochs")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE, help="Batch size")
+    parser.add_argument(
+        "--img-size",
+        type=int,
+        default=DEFAULT_IMG_SIZE[0],
+        help="Square input image resolution (e.g. 256 or 384)",
+    )
     parser.add_argument("--lr", type=float, default=1e-3, help="Initial learning rate")
     parser.add_argument("--weight-decay", type=float, default=1e-4, help="Adam weight decay")
     parser.add_argument("--dropout", type=float, default=0.3, help="MLP dropout rate")
@@ -312,7 +323,9 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     # Load ONLY train and validation splits (test split stays untouched until final eval)
+    img_size = (args.img_size, args.img_size)
     train_loader, val_loader, _ = get_dataloaders(
+        img_size=img_size,
         batch_size=args.batch_size,
         max_train=max_train,
         max_val=max_val,
@@ -337,7 +350,8 @@ def main():
     print(f"Model: CNNMLPNet ({count_parameters(model):,} trainable parameters)")
     print(
         f"Samples: train={len(train_loader.dataset)}, val={len(val_loader.dataset)} "
-        f"| epochs={args.epochs}, batch_size={args.batch_size}, lr={args.lr}"
+        f"| img_size={args.img_size}x{args.img_size}, epochs={args.epochs}, "
+        f"batch_size={args.batch_size}, lr={args.lr}"
     )
 
     history = {"train": [], "val": [], "lr": [], "epoch_seconds": []}
@@ -394,6 +408,7 @@ def main():
                     "hyperparameters": {
                         "epochs": args.epochs,
                         "batch_size": args.batch_size,
+                        "img_size": args.img_size,
                         "lr": args.lr,
                         "weight_decay": args.weight_decay,
                         "bbox_weight": args.bbox_weight,
