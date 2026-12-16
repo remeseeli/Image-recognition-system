@@ -18,6 +18,7 @@ import torch
 import torch.nn.functional as F
 import random
 import torchvision.transforms.functional as TF
+from torch.utils.data import DataLoader
 
 # Add the repo root to sys.path so Python can find dataset.py and the cnn/ package
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -30,13 +31,13 @@ from cnn.utils import compute_iou
 
 
 
-# Hyperparameters
-MAX_TRAIN = 7000      # number of training images (~32 batches per epoch)
-MAX_VAL   = 1500      # number of validation images
-MAX_TEST  = 1500      # number of test images
+# Hyperparameters, optimized for Google Colab GPU (split is set to None since this script uses the full dataset)
+MAX_TRAIN = None      # number of training images (~32 batches per epoch)
+MAX_VAL   = None      # number of validation images
+MAX_TEST  = None      # number of test images
 
-NUM_EPOCHS    = 35    # how many full passes through the training images
-BATCH_SIZE    = 64    # how many images the model looks at per weight update
+NUM_EPOCHS    = 15    # how many full passes through the training images
+BATCH_SIZE    = 128    # how many images the model looks at per weight update
 LEARNING_RATE = 1e-3  # step size for weight updates (0.001 is standard for Adam)
 DROPOUT       = 0.1   # dropout rate passed into PlateLocator
 SEED          = 42    # fixes randomness so runs are reproducible
@@ -99,6 +100,22 @@ def main():
         seed=SEED,
     )
 
+    # Speeds up image loading on Google Colab GPU (num_workers=4: 4 CPU threads for loading images in parallel)
+    if device.type == "cuda":
+      gen = torch.Generator().manual_seed(SEED)
+      train_loader = DataLoader(
+          train_loader.dataset, batch_size=BATCH_SIZE, shuffle=True,
+          generator=gen, num_workers=4, pin_memory=True, persistent_workers=True
+      )
+      val_loader = DataLoader(
+          val_loader.dataset, batch_size=BATCH_SIZE, shuffle=False,
+          num_workers=4, pin_memory=True, persistent_workers=True
+      )
+      test_loader = DataLoader(
+          test_loader.dataset, batch_size=BATCH_SIZE, shuffle=False,
+          num_workers=4, pin_memory=True
+      )
+
     # Build the model + Adam optimizer + learning-rate scheduler
     model = PlateLocator(dropout=DROPOUT).to(device)
     # Load the old weights for fine tuning
@@ -106,13 +123,13 @@ def main():
     #model.load_state_dict(torch.load(old_weights, map_location=device, weights_only=True))
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE, weight_decay=1e-4) #It upddates the weights of the model
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="max", factor=0.5, patience=3
+        optimizer, mode="max", factor=0.5, patience=2
     )
 
     # Save the best practice weights and training logs
     cnn_dir = Path(__file__).resolve().parent
-    weights_path = cnn_dir / "locator_v3.pth"
-    history_path = cnn_dir / "locatorhistory_v3.json"
+    weights_path = cnn_dir / "locator_full.pth"
+    history_path = cnn_dir / "locatorhistory_full.json"
 
     best_val_iou = -1.0
     history = {"train_loss": [], "val_loss": [], "val_mean_iou": [], "val_acc_iou50": []}
@@ -126,9 +143,13 @@ def main():
         n_train = 0
 
         for step, (images, target_bboxes, _) in enumerate(train_loader, start=1):
+
+            images = images.to(device)
+            target_bboxes = target_bboxes.to(device)
+
             # Randomly blur 35% of training batches so the model handles ccpd_blur test images
             if random.random() < 0.35:
-                images = TF.gaussian_blur(images, kernel_size=random.choice([3, 5]))
+                images = TF.gaussian_blur(images, kernel_size=random.choice([3, 5, 7]))
             
             images = images.to(device)
             target_bboxes = target_bboxes.to(device)
@@ -144,7 +165,7 @@ def main():
             n_train += bs
 
             # Print live progress every 10 batches with their loss for tracking
-            if step % 50 == 0 or step == len(train_loader):
+            if step % 200 == 0 or step == len(train_loader):
                 print(
                     f"  Epoch {epoch:02d} | Batch {step:02d}/{len(train_loader)} | "
                     f"Batch Loss: {loss.item():.4f}"

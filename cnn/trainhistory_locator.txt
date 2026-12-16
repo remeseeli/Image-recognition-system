@@ -84,3 +84,41 @@ resluts:
 Training finished in 71.4 min | Best Val Mean IoU: 0.8408
 Test Results -> Loss: 0.3389 | Mean IoU: 0.6877 | IoU>=0.5: 84.3% | Speed: 11.53 ms/img
                 validation: 99.7% accuracy, test: 84.3% accuracy
+
+
+Train 4: full dataset:
+
+MAX_TRAIN = None      # number of training images (~32 batches per epoch)
+MAX_VAL   = None      # number of validation images
+MAX_TEST  = None      # number of test images
+
+NUM_EPOCHS    = 15    # how many full passes through the training images
+BATCH_SIZE    = 128    # how many images the model looks at per weight update
+LEARNING_RATE = 1e-3  # step size for weight updates (0.001 is standard for Adam)
+DROPOUT       = 0.1   # dropout rate passed into PlateLocator
+SEED          = 42    # fixes randomness so runs are reproducible
+
+patience=2 (line 104)
+
+step % 200 == 0 (line 138) (for terminal output)
+
+added:
+images = images.to(device)
+target_bboxes = target_bboxes.to(device)
+
+
+# Speeds up image loading on Google Colab GPU (num_workers=4: 4 CPU threads for loading images in parallel)
+    if device.type == "cuda":
+      gen = torch.Generator().manual_seed(SEED)
+      train_loader = DataLoader(
+          train_loader.dataset, batch_size=BATCH_SIZE, shuffle=True,
+          generator=gen, num_workers=4, pin_memory=True, persistent_workers=True
+      )
+      val_loader = DataLoader(
+          val_loader.dataset, batch_size=BATCH_SIZE, shuffle=False,
+          num_workers=4, pin_memory=True, persistent_workers=True
+      )
+      test_loader = DataLoader(
+          test_loader.dataset, batch_size=BATCH_SIZE, shuffle=False,
+          num_workers=4, pin_memory=True
+      )
