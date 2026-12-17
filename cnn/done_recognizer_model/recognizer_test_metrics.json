@@ -1,0 +1,166 @@
+{
+  "split": "test",
+  "checkpoint": "/content/drive/MyDrive/LPR_recognizer_full/best_recognizer.pth",
+  "checkpoint_size_mb": 5.322,
+  "total_params": 1387402,
+  "trainable_params": 1387402,
+  "plate_size": [
+    48,
+    168
+  ],
+  "norm_mean": [
+    0.5,
+    0.5,
+    0.5
+  ],
+  "norm_std": [
+    0.5,
+    0.5,
+    0.5
+  ],
+  "epoch": 14,
+  "val_plate_accuracy": 0.9965398615944637,
+  "val_char_accuracy": 0.9994828364563154,
+  "loss": 0.4268928329855713,
+  "char_accuracy": 0.8991884283118383,
+  "plate_accuracy": 0.5917792396219239,
+  "plate_6of7_accuracy": 0.8296403769491908,
+  "position_accuracies": [
+    0.9460213266470398,
+    0.9737854094180952,
+    0.8553760335817217,
+    0.8637855502810216,
+    0.881646969334141,
+    0.8942330717978335,
+    0.8794706371230155
+  ],
+  "num_samples": 141982,
+  "ms_per_plate": 0.8081542067445165,
+  "macro_precision": 0.801013046182276,
+  "macro_recall": 0.7617849449811376,
+  "macro_f1": 0.76952472596714,
+  "province_pos0_metrics": {
+    "macro_precision": 0.4877919102625465,
+    "macro_recall": 0.34131000134840134,
+    "macro_f1": 0.38701198803845094,
+    "active_classes": 30
+  },
+  "alphabet_pos1_metrics": {
+    "macro_precision": 0.916904867959506,
+    "macro_recall": 0.8262568233533514,
+    "macro_f1": 0.8491111188303831,
+    "active_classes": 21
+  },
+  "alphanumeric_pos2_6_metrics": {
+    "macro_precision": 0.8511516569577816,
+    "macro_recall": 0.8417519285490785,
+    "macro_f1": 0.8413911246606949,
+    "active_classes": 34
+  },
+  "top_confusions_province": [
+    {
+      "true_char": "苏",
+      "pred_char": "皖",
+      "count": 842
+    },
+    {
+      "true_char": "浙",
+      "pred_char": "皖",
+      "count": 562
+    },
+    {
+      "true_char": "粤",
+      "pred_char": "皖",
+      "count": 305
+    },
+    {
+      "true_char": "豫",
+      "pred_char": "皖",
+      "count": 296
+    },
+    {
+      "true_char": "闽",
+      "pred_char": "皖",
+      "count": 278
+    }
+  ],
+  "top_confusions_alphabet": [
+    {
+      "true_char": "N",
+      "pred_char": "A",
+      "count": 421
+    },
+    {
+      "true_char": "K",
+      "pred_char": "A",
+      "count": 319
+    },
+    {
+      "true_char": "H",
+      "pred_char": "A",
+      "count": 238
+    },
+    {
+      "true_char": "D",
+      "pred_char": "A",
+      "count": 139
+    },
+    {
+      "true_char": "B",
+      "pred_char": "A",
+      "count": 139
+    }
+  ],
+  "top_confusions_alphanumeric": [
+    {
+      "true_char": "1",
+      "pred_char": "7",
+      "count": 1858
+    },
+    {
+      "true_char": "D",
+      "pred_char": "0",
+      "count": 1720
+    },
+    {
+      "true_char": "6",
+      "pred_char": "4",
+      "count": 1357
+    },
+    {
+      "true_char": "2",
+      "pred_char": "7",
+      "count": 1282
+    },
+    {
+      "true_char": "B",
+      "pred_char": "8",
+      "count": 1234
+    },
+    {
+      "true_char": "0",
+      "pred_char": "D",
+      "count": 1068
+    },
+    {
+      "true_char": "H",
+      "pred_char": "M",
+      "count": 1044
+    },
+    {
+      "true_char": "6",
+      "pred_char": "8",
+      "count": 1025
+    },
+    {
+      "true_char": "5",
+      "pred_char": "S",
+      "count": 999
+    },
+    {
+      "true_char": "9",
+      "pred_char": "8",
+      "count": 959
+    }
+  ]
+}
