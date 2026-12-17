@@ -1,4 +1,4 @@
-r"""Stage 2 License Plate Character Recognizer (Column-Aware Custom CNN).
+"""Stage 2 License Plate Character Recognizer (Column-Aware Custom CNN).
 
 Part of the Two-Stage License Plate Recognition (LPR) pipeline:
     Stage 1 (cnn/locator.py)    -> Predicts plate bounding box [x1, y1, x2, y2]
