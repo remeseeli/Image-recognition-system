@@ -32,19 +32,25 @@ jobs:
       - name: Build executable with PyInstaller
         shell: pwsh
         run: |
-          pyinstaller `
-            --noconfirm `
-            --onedir `
-            --name LicensePlateGUI `
-            --collect-all streamlit `
-            --copy-metadata streamlit `
-            --hidden-import cnn_mlp.model `
-            --hidden-import dataset `
-            --hidden-import decode `
-            --add-data "GUI/app.py;GUI" `
-            --add-data "cnn_mlp/outputs/best_model.pth;cnn_mlp/outputs" `
-            --add-data "cnn_mlp/outputs/training_curves.png;cnn_mlp/outputs" `
-            GUI/launcher.py
+          $pyiArgs = @(
+            "--noconfirm",
+            "--onedir",
+            "--name", "LicensePlateGUI",
+            "--paths", ".",
+            "--collect-all", "streamlit",
+            "--copy-metadata", "streamlit",
+            "--hidden-import", "cnn_mlp.model",
+            "--hidden-import", "dataset",
+            "--hidden-import", "decode",
+            "--add-data", "GUI/app.py;GUI",
+            "--add-data", "cnn_mlp/outputs/best_model.pth;cnn_mlp/outputs"
+          )
+
+          if (Test-Path "cnn_mlp/outputs/training_curves.png") {
+            $pyiArgs += @("--add-data", "cnn_mlp/outputs/training_curves.png;cnn_mlp/outputs")
+          }
+
+          pyinstaller @pyiArgs GUI/launcher.py
 
       - name: Zip executable bundle
         shell: pwsh
