@@ -1,4 +1,4 @@
-"""Stage 2 License Plate Character Recognizer (Column-Aware Custom CNN).
+r"""Stage 2 License Plate Character Recognizer (Column-Aware Custom CNN).
 
 Part of the Two-Stage License Plate Recognition (LPR) pipeline:
     Stage 1 (cnn/locator.py)    -> Predicts plate bounding box [x1, y1, x2, y2]
@@ -52,6 +52,9 @@ Experimental Integrity & Anti-Leakage Guarantees:
        2-Epoch End-to-End Learning Check:
        .\.venv\Scripts\python.exe -m cnn.recognizer --max-train 128 --max-val 32 --max-test 32 --batch-size 16 --epochs 2
        After running this test, make sure to delete the generated 'artifacts' folder, to avoid test checkpoints.
+
+       Full-Dataset Training (Google Colab Pro / Multi-Worker CUDA):
+       python -m cnn.recognizer --data-dir /content/CCPD2019 --output-dir "/content/drive/MyDrive/LPR_recognizer_full" --full-splits --epochs 15 --batch-size 256 --num-workers 8 --amp --eval-test
 """
 
 from __future__ import annotations
@@ -65,9 +68,11 @@ import time
 from pathlib import Path
 from typing import Iterable, Sequence
 
+import matplotlib
+matplotlib.use("Agg")  # Headless backend for safe plotting on Colab / servers / Windows
 import matplotlib.pyplot as plt
 import numpy as np
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageFilter
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
@@ -269,19 +274,26 @@ class _FallbackPlateTransform:
         mean: Sequence[float],
         std: Sequence[float],
         color_jitter: bool = False,
+        challenge_aug: bool = False,
     ) -> None:
         self.plate_h, self.plate_w = plate_size
         self.mean = torch.tensor(mean, dtype=torch.float32).view(3, 1, 1)
         self.std = torch.tensor(std, dtype=torch.float32).view(3, 1, 1)
         self.color_jitter = color_jitter
+        self.challenge_aug = challenge_aug
 
     def __call__(self, img: Image.Image) -> torch.Tensor:
+        if self.challenge_aug:
+            angle = random.uniform(-5.0, 5.0)
+            img = img.rotate(angle, resample=Image.Resampling.BILINEAR)
         # PIL.Image.resize expects (width, height) whereas PyTorch uses (height, width)
         img = img.resize((self.plate_w, self.plate_h), Image.Resampling.BILINEAR)
         if self.color_jitter:
             img = ImageEnhance.Brightness(img).enhance(random.uniform(0.8, 1.2))
             img = ImageEnhance.Contrast(img).enhance(random.uniform(0.8, 1.2))
             img = ImageEnhance.Color(img).enhance(random.uniform(0.8, 1.2))
+        if self.challenge_aug and random.random() < 0.25:
+            img = img.filter(ImageFilter.GaussianBlur(radius=random.uniform(0.3, 1.2)))
         tensor = _pil_to_tensor(img)
         return (tensor - self.mean) / self.std
 
@@ -290,20 +302,44 @@ def get_plate_transforms(
     plate_size: tuple[int, int] = DEFAULT_PLATE_SIZE,
     norm_mean: Sequence[float] = DEFAULT_NORM_MEAN,
     norm_std: Sequence[float] = DEFAULT_NORM_STD,
+    challenge_aug: bool = True,
 ):
     """Build `(train_transform, eval_transform)` for cropped license plate patches.
 
     Strict Anti-Leakage Rule:
-        Photometric augmentation (`ColorJitter`) is applied ONLY in `train_transform`.
+        Augmentations (`ColorJitter`, plus optional mild rotation & `GaussianBlur` for
+        CCPD blur/tilt/rotate robustness) are applied ONLY in `train_transform`.
         `eval_transform` performs deterministic resizing and normalization only.
     """
     if HAS_TORCHVISION and tv_transforms is not None:
-        train_tf = tv_transforms.Compose([
+        train_ops: list[object] = []
+        if challenge_aug:
+            # Mild +-5 deg tilt invariance before resizing to (48, 168); small enough to
+            # keep all 7 characters aligned within their column-pooling slots.
+            train_ops.append(
+                tv_transforms.RandomRotation(
+                    degrees=5.0,
+                    interpolation=tv_transforms.InterpolationMode.BILINEAR,
+                )
+            )
+        train_ops.extend([
             tv_transforms.Resize(plate_size),
             tv_transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2),
+        ])
+        if challenge_aug:
+            # Mild blur on 25% of training crops so a model trained on clean ccpd_base
+            # generalizes to ccpd_blur / ccpd_fn in the locked test split.
+            train_ops.append(
+                tv_transforms.RandomApply(
+                    [tv_transforms.GaussianBlur(kernel_size=3, sigma=(0.3, 1.4))],
+                    p=0.25,
+                )
+            )
+        train_ops.extend([
             tv_transforms.ToTensor(),
             tv_transforms.Normalize(tuple(norm_mean), tuple(norm_std)),
         ])
+        train_tf = tv_transforms.Compose(train_ops)
         eval_tf = tv_transforms.Compose([
             tv_transforms.Resize(plate_size),
             tv_transforms.ToTensor(),
@@ -312,8 +348,12 @@ def get_plate_transforms(
         return train_tf, eval_tf
 
     return (
-        _FallbackPlateTransform(plate_size, norm_mean, norm_std, color_jitter=True),
-        _FallbackPlateTransform(plate_size, norm_mean, norm_std, color_jitter=False),
+        _FallbackPlateTransform(
+            plate_size, norm_mean, norm_std, color_jitter=True, challenge_aug=challenge_aug
+        ),
+        _FallbackPlateTransform(
+            plate_size, norm_mean, norm_std, color_jitter=False, challenge_aug=False
+        ),
     )
 
 
@@ -336,6 +376,10 @@ def load_split_image_paths(
     split_path = Path(root_dir) / "splits" / split_file
     with open(split_path, "r", encoding="utf-8") as f:
         lines = [line.strip() for line in f if line.strip()]
+
+    # Treat max_samples <= 0 the same as None (use 100% of the split file)
+    if max_samples is not None and max_samples <= 0:
+        max_samples = None
 
     if max_samples is not None and max_samples < len(lines):
         if seeded_subsample:
@@ -424,6 +468,7 @@ def compute_train_norm_stats(
     plate_size: tuple[int, int] = DEFAULT_PLATE_SIZE,
     pad_ratio: float = DEFAULT_CROP_PAD_RATIO,
     batch_size: int = 64,
+    num_workers: int = 0,
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     """Compute per-channel RGB `(mean, std)` strictly on un-augmented TRAINING crops.
 
@@ -443,7 +488,13 @@ def compute_train_norm_stats(
     stats_ds = PlateCropDataset(
         train_image_paths, transform=raw_tf, is_train=False, pad_ratio=pad_ratio
     )
-    stats_loader = DataLoader(stats_ds, batch_size=batch_size, shuffle=False)
+    stats_loader = DataLoader(
+        stats_ds,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=torch.cuda.is_available(),
+    )
 
     channel_sum = torch.zeros(3, dtype=torch.float64)
     channel_sq_sum = torch.zeros(3, dtype=torch.float64)
@@ -477,6 +528,7 @@ def get_recognizer_dataloaders(
     bbox_jitter: float = DEFAULT_TRAIN_BBOX_JITTER,
     num_workers: int = 0,
     seed: int = 42,
+    challenge_aug: bool = True,
 ):
     """Build reproducible `(train_loader, val_loader, test_loader, norm_stats)` for Stage 2.
 
@@ -484,15 +536,16 @@ def get_recognizer_dataloaders(
         root_dir: Path to `DATA/CCPD2019`.
         plate_size: Standardized `(H, W)` crop dimensions (default `(48, 168)`).
         batch_size: Mini-batch size.
-        max_train / max_val / max_test: Sample caps (`None` uses the entire split file).
+        max_train / max_val / max_test: Sample caps (`None` or `<= 0` uses the entire split file).
         seeded_subsample: If `True` (Option 3B), shuffles split lines deterministically
             with `seed` before slicing `[:max_samples]` so `test.txt` covers all 6 CCPD
             challenge subsets proportionally instead of only `ccpd_blur`.
         fit_norm_on_train: If `True`, computes per-channel `(mean, std)` on the training
             crops and applies them to train/val/test. If `False`, uses fixed `(0.5, 0.5, 0.5)`.
         bbox_jitter: Training-only bounding-box perturbation fraction.
-        num_workers: PyTorch `DataLoader` worker processes (`0` is safest on Windows).
+        num_workers: PyTorch `DataLoader` worker processes (`4`–`8` recommended on Colab/CUDA).
         seed: Random seed for reproducible shuffling.
+        challenge_aug: Apply mild training-only blur & +-5 deg rotation for challenge robustness.
 
     Returns:
         Tuple `(train_loader, val_loader, test_loader, norm_stats)` where `norm_stats`
@@ -510,12 +563,17 @@ def get_recognizer_dataloaders(
 
     if fit_norm_on_train:
         norm_mean, norm_std = compute_train_norm_stats(
-            train_paths, plate_size=plate_size, batch_size=batch_size
+            train_paths,
+            plate_size=plate_size,
+            batch_size=batch_size,
+            num_workers=num_workers,
         )
     else:
         norm_mean, norm_std = DEFAULT_NORM_MEAN, DEFAULT_NORM_STD
 
-    train_tf, eval_tf = get_plate_transforms(plate_size, norm_mean, norm_std)
+    train_tf, eval_tf = get_plate_transforms(
+        plate_size, norm_mean, norm_std, challenge_aug=challenge_aug
+    )
 
     train_ds = PlateCropDataset(
         train_paths, transform=train_tf, is_train=True, bbox_jitter=bbox_jitter
@@ -525,6 +583,7 @@ def get_recognizer_dataloaders(
 
     gen = torch.Generator().manual_seed(seed)
     pin_mem = torch.cuda.is_available()
+    keep_workers = num_workers > 0
 
     train_loader = DataLoader(
         train_ds,
@@ -533,6 +592,7 @@ def get_recognizer_dataloaders(
         generator=gen,
         num_workers=num_workers,
         pin_memory=pin_mem,
+        persistent_workers=keep_workers,
     )
     val_loader = DataLoader(
         val_ds,
@@ -540,6 +600,7 @@ def get_recognizer_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_mem,
+        persistent_workers=keep_workers,
     )
     test_loader = DataLoader(
         test_ds,
@@ -785,6 +846,7 @@ def evaluate_recognizer(
     criteria: Sequence[nn.Module],
     device: torch.device,
     detailed: bool = False,
+    use_amp: bool = False,
 ) -> dict[str, object]:
     """Evaluate `PlateRecognizerCNN` on a validation or locked test `DataLoader`.
 
@@ -800,6 +862,7 @@ def evaluate_recognizer(
             * Confusion matrices and top confused character pairs
     """
     model.eval()
+    amp_enabled = use_amp and (device.type == "cuda")
 
     total_loss = 0.0
     total_plates = 0
@@ -814,8 +877,9 @@ def evaluate_recognizer(
         plate_imgs = plate_imgs.to(device, non_blocking=True)
         target_chars = target_chars.to(device, non_blocking=True)
 
-        char_logits = model(plate_imgs)
-        loss = compute_multihead_loss(char_logits, target_chars, criteria)
+        with torch.amp.autocast(device_type=device.type, enabled=amp_enabled):
+            char_logits = model(plate_imgs)
+            loss = compute_multihead_loss(char_logits, target_chars, criteria)
 
         batch_sz = target_chars.size(0)
         total_loss += loss.item() * batch_sz
@@ -1000,6 +1064,8 @@ def train_recognizer(
     label_smoothing: float = 0.05,
     output_dir: Path = DEFAULT_ARTIFACTS_DIR,
     device: torch.device | None = None,
+    use_amp: bool = False,
+    log_interval: int = 200,
 ) -> tuple[Path, list[dict[str, object]]]:
     """Train `PlateRecognizerCNN` and select the best checkpoint strictly on validation accuracy.
 
@@ -1014,6 +1080,9 @@ def train_recognizer(
     """
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    amp_enabled = use_amp and (device.type == "cuda")
+    scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled)
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1038,17 +1107,21 @@ def train_recognizer(
 
     param_info = count_parameters(model)
     print(
-        f"[Recognizer] Device: {device} | Plate size: {plate_size} | "
-        f"Trainable params: {param_info['trainable_params']:,}"
+        f"[Recognizer] Device: {device} (AMP: {amp_enabled}) | Plate size: {plate_size} | "
+        f"Train/Val samples: {len(train_loader.dataset):,}/{len(val_loader.dataset):,} | "
+        f"Trainable params: {param_info['trainable_params']:,}",
+        flush=True,
     )
     print(
-        f"[Recognizer] Normalization mean={norm_stats['mean']}, std={norm_stats['std']}"
+        f"[Recognizer] Normalization mean={norm_stats['mean']}, std={norm_stats['std']}",
+        flush=True,
     )
 
     best_val_plate_acc = -1.0
     best_val_loss = float("inf")
     history: list[dict[str, object]] = []
     train_start = time.perf_counter()
+    num_batches = len(train_loader)
 
     for epoch in range(1, num_epochs + 1):
         epoch_start = time.perf_counter()
@@ -1059,17 +1132,21 @@ def train_recognizer(
         correct_chars = 0
         correct_plates = 0
 
-        for plate_imgs, target_chars in train_loader:
+        for step, (plate_imgs, target_chars) in enumerate(train_loader, start=1):
             plate_imgs = plate_imgs.to(device, non_blocking=True)
             target_chars = target_chars.to(device, non_blocking=True)
 
             optimizer.zero_grad(set_to_none=True)
-            char_logits = model(plate_imgs)
-            loss = compute_multihead_loss(char_logits, target_chars, train_criteria)
-            loss.backward()
+            with torch.amp.autocast(device_type=device.type, enabled=amp_enabled):
+                char_logits = model(plate_imgs)
+                loss = compute_multihead_loss(char_logits, target_chars, train_criteria)
+
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
             # Mild gradient clipping guards against occasional noisy crop outliers
             nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
-            optimizer.step()
+            scaler.step(optimizer)
+            scaler.update()
 
             batch_sz = target_chars.size(0)
             running_loss += loss.item() * batch_sz
@@ -1081,12 +1158,23 @@ def train_recognizer(
                 correct_chars += int(matches.sum().item())
                 correct_plates += int(matches.all(dim=1).sum().item())
 
+            if log_interval > 0 and (step % log_interval == 0 or step == num_batches):
+                elapsed = time.perf_counter() - epoch_start
+                imgs_per_sec = total_samples / max(elapsed, 1e-6)
+                print(
+                    f"  Epoch [{epoch:02d}/{num_epochs:02d}] | "
+                    f"Batch [{step:04d}/{num_batches:04d}] | "
+                    f"Batch Loss: {loss.item():.4f} | "
+                    f"Speed: {imgs_per_sec:.0f} img/s",
+                    flush=True,
+                )
+
         train_loss = running_loss / max(total_samples, 1)
         train_char_acc = correct_chars / max(total_samples * model.num_positions, 1)
         train_plate_acc = correct_plates / max(total_samples, 1)
 
         val_metrics = evaluate_recognizer(
-            model, val_loader, eval_criteria, device=device, detailed=False
+            model, val_loader, eval_criteria, device=device, detailed=False, use_amp=amp_enabled
         )
         val_loss = float(val_metrics["loss"])
         val_char_acc = float(val_metrics["char_accuracy"])
@@ -1137,13 +1225,17 @@ def train_recognizer(
             f"Epoch [{epoch:02d}/{num_epochs:02d}] ({epoch_sec:5.1f}s, lr={current_lr:.1e}) | "
             f"Loss: {train_loss:.4f} / {val_loss:.4f} | "
             f"Char Acc: {train_char_acc * 100:5.2f}% / {val_char_acc * 100:5.2f}% | "
-            f"Plate Acc: {train_plate_acc * 100:5.2f}% / {val_plate_acc * 100:5.2f}%{marker}"
+            f"Plate Acc: {train_plate_acc * 100:5.2f}% / {val_plate_acc * 100:5.2f}%{marker}",
+            flush=True,
         )
+        # Update CSV & curves incrementally each epoch so Drive output_dir always has latest progress
+        save_history_csv(history, output_dir / "recognizer_history.csv")
 
     total_train_sec = time.perf_counter() - train_start
     print(
         f"[Recognizer] Training complete in {total_train_sec:.1f}s. "
-        f"Best Val Complete-Plate Acc: {best_val_plate_acc * 100:.2f}% -> {best_ckpt_path}"
+        f"Best Val Complete-Plate Acc: {best_val_plate_acc * 100:.2f}% -> {best_ckpt_path}",
+        flush=True,
     )
 
     save_history_csv(history, output_dir / "recognizer_history.csv")
@@ -1241,6 +1333,7 @@ def evaluate_saved_checkpoint(
     split_name: str = "test",
     output_dir: Path = DEFAULT_ARTIFACTS_DIR,
     device: torch.device | None = None,
+    use_amp: bool = False,
 ) -> dict[str, object]:
     """Run full classification & LPR report metrics on a locked evaluation split."""
     if device is None:
@@ -1248,7 +1341,9 @@ def evaluate_saved_checkpoint(
 
     model, meta = load_recognizer_checkpoint(checkpoint_path, device=device)
     criteria = [nn.CrossEntropyLoss() for _ in range(model.num_positions)]
-    metrics = evaluate_recognizer(model, eval_loader, criteria, device=device, detailed=True)
+    metrics = evaluate_recognizer(
+        model, eval_loader, criteria, device=device, detailed=True, use_amp=use_amp
+    )
 
     ckpt_size_mb = Path(checkpoint_path).stat().st_size / (1024.0 * 1024.0)
     param_info = count_parameters(model)
@@ -1303,6 +1398,7 @@ def evaluate_saved_checkpoint(
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
+    default_workers = 4 if (torch.cuda.is_available() and sys.platform != "win32") else 0
     parser = argparse.ArgumentParser(
         description="Train or evaluate the Stage 2 Custom CNN License Plate Recognizer."
     )
@@ -1315,6 +1411,33 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-train", type=int, default=DEFAULT_MAX_TRAIN)
     parser.add_argument("--max-val", type=int, default=DEFAULT_MAX_VAL)
     parser.add_argument("--max-test", type=int, default=DEFAULT_MAX_TEST)
+    parser.add_argument(
+        "--full-splits",
+        action="store_true",
+        help="Use 100%% of official CCPD splits (100k train / 100k val / 142k test), ignoring --max-* caps.",
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=default_workers,
+        help="Parallel DataLoader worker processes (default: 4 on Linux/Colab CUDA, 0 on Windows).",
+    )
+    parser.add_argument(
+        "--amp",
+        action="store_true",
+        help="Enable CUDA Automatic Mixed Precision (FP16) for faster GPU training and evaluation.",
+    )
+    parser.add_argument(
+        "--log-interval",
+        type=int,
+        default=200,
+        help="Print live batch loss & throughput every N batches (0 to disable).",
+    )
+    parser.add_argument(
+        "--no-challenge-aug",
+        action="store_true",
+        help="Disable mild training-only GaussianBlur & +-5 deg rotation augmentations.",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--fit-norm",
@@ -1332,6 +1455,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Evaluate the best validation checkpoint on the locked test split after training.",
     )
     parser.add_argument(
+        "--eval-only",
+        action="store_true",
+        help="Skip training and evaluate an existing best_recognizer.pth in --output-dir.",
+    )
+    parser.add_argument(
         "--smoke-test",
         action="store_true",
         help="Run a fast sanity check on a tiny batch to verify data loading, shapes, and decoding.",
@@ -1342,6 +1470,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = _build_arg_parser().parse_args()
     set_seed(args.seed)
+    challenge_aug = not args.no_challenge_aug
 
     if args.smoke_test:
         train_loader, val_loader, _, norm_stats = get_recognizer_dataloaders(
@@ -1352,7 +1481,9 @@ def main() -> None:
             max_test=8,
             seeded_subsample=not args.no_shuffle_splits,
             fit_norm_on_train=args.fit_norm,
+            num_workers=0,
             seed=args.seed,
+            challenge_aug=challenge_aug,
         )
         plates, targets = next(iter(train_loader))
         model = PlateRecognizerCNN()
@@ -1369,36 +1500,54 @@ def main() -> None:
         print("Untrained pred[0]      :", pred_strings[0], "| GT batch[:3]:", true_strings[:3])
         return
 
+    max_train = None if args.full_splits else args.max_train
+    max_val = None if args.full_splits else args.max_val
+    max_test = None if args.full_splits else args.max_test
+
     train_loader, val_loader, test_loader, norm_stats = get_recognizer_dataloaders(
         root_dir=args.data_dir,
         batch_size=args.batch_size,
-        max_train=args.max_train,
-        max_val=args.max_val,
-        max_test=args.max_test,
+        max_train=max_train,
+        max_val=max_val,
+        max_test=max_test,
         seeded_subsample=not args.no_shuffle_splits,
         fit_norm_on_train=args.fit_norm,
+        num_workers=args.num_workers,
         seed=args.seed,
+        challenge_aug=challenge_aug,
     )
 
-    model = PlateRecognizerCNN()
-    best_ckpt, _ = train_recognizer(
-        model=model,
-        train_loader=train_loader,
-        val_loader=val_loader,
-        norm_stats=norm_stats,
-        num_epochs=args.epochs,
-        learning_rate=args.lr,
-        weight_decay=args.weight_decay,
-        output_dir=args.output_dir,
-    )
+    best_ckpt = Path(args.output_dir) / "best_recognizer.pth"
+    if not args.eval_only:
+        model = PlateRecognizerCNN()
+        best_ckpt, _ = train_recognizer(
+            model=model,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            norm_stats=norm_stats,
+            num_epochs=args.epochs,
+            learning_rate=args.lr,
+            weight_decay=args.weight_decay,
+            output_dir=args.output_dir,
+            use_amp=args.amp,
+            log_interval=args.log_interval,
+        )
 
     # Always save detailed validation metrics; evaluate locked test set ONLY when explicitly requested
     evaluate_saved_checkpoint(
-        best_ckpt, val_loader, split_name="val", output_dir=args.output_dir
+        best_ckpt,
+        val_loader,
+        split_name="val",
+        output_dir=args.output_dir,
+        use_amp=args.amp,
     )
     if args.eval_test:
         evaluate_saved_checkpoint(
-            best_ckpt, test_loader, split_name="test", output_dir=args.output_dir
+            best_ckpt,
+            test_loader,
+            split_name="test",
+            output_dir=args.output_dir,
+            use_amp=args.amp,
         )
 
 
