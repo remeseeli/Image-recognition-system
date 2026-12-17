@@ -4,9 +4,6 @@ data/
 DATA/*
 data/*
 
-cnn_mlp/outputs/history.json
-cnn_mlp/outputs/training_curves.png
-
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
