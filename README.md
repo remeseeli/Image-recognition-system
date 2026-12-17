@@ -9,6 +9,29 @@ A **Streamlit GUI** (`GUI/app.py`) and an automated **GitHub Actions Windows exe
 
 ---
 
+
+## Setup & Installation
+
+Python **3.11+** is recommended.
+
+```bash
+# 1. Create and activate a virtual environment
+python -m venv .venv
+
+# Windows (PowerShell)
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux
+source .venv/bin/activate
+
+# 2. Install dependencies
+pip install -r requirements.txt
+```
+
+> **Note:** For GPU training, install the CUDA-enabled PyTorch build matching your system from [pytorch.org](https://pytorch.org/get-started/locally/). For inference or the GUI, CPU-only PyTorch is sufficient.
+
+---
+
+
 ## Dataset (CCPD2019)
 
 This project uses the **Chinese City Parking Dataset (CCPD2019)**, where every image filename encodes the ground-truth bounding box and all 7 license plate character indices.
@@ -82,27 +105,6 @@ Both models are built strictly from core PyTorch layers (`Conv2d`, `BatchNorm2d`
   - **Localization Branch:** Deeper conv blocks (`64 → 128 → 256`), `AdaptiveAvgPool2d((4, 4))`, and bounding-box regression head with `Sigmoid` output.
   - **Plate RoI Extraction:** `torchvision.ops.roi_align` crops and pools the predicted plate region (or ground-truth box via teacher forcing during training) from the high-resolution stem feature map into a `4×14` plate strip.
   - **MLP Neck & Classification Heads:** Plate conv + vertical pooling (`128 × 2 × 14 = 3,584` features) → 2-layer MLP (`3584 → 512 → 256` with `BatchNorm1d` and `Dropout(0.3)`) → 7 position-specific linear heads (`34, 25, 35, 35, 35, 35, 35`).
-
----
-
-## Setup & Installation
-
-Python **3.11+** is recommended.
-
-```bash
-# 1. Create and activate a virtual environment
-python -m venv .venv
-
-# Windows (PowerShell)
-.\.venv\Scripts\Activate.ps1
-# macOS / Linux
-source .venv/bin/activate
-
-# 2. Install dependencies
-pip install -r requirements.txt
-```
-
-> **Note:** For GPU training, install the CUDA-enabled PyTorch build matching your system from [pytorch.org](https://pytorch.org/get-started/locally/). For inference or the GUI, CPU-only PyTorch is sufficient.
 
 ---
 
