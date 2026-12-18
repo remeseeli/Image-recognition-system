@@ -123,5 +123,9 @@ target_bboxes = target_bboxes.to(device)
           num_workers=4, pin_memory=True
       )
 
+results:
+    Training finished in 158.9 min | Best Val Mean IoU: 0.8591
+Test Results -> Loss: 0.3044 | Mean IoU: 0.7210 | IoU>=0.5: 91.6% | Speed: 3.07 ms/img
+test accuracy: 91.6%
 
 test for merge conflict
