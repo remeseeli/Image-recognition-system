@@ -34,7 +34,7 @@ from cnn.recognizer import (
 # Change the .pth files if a new training run is ready
 CNN_DIR = Path(__file__).resolve().parent
 DEFAULT_LOCATOR_CKPT = CNN_DIR / "locator.pth"
-DEFAULT_RECOGNIZER_CKPT = CNN_DIR / "artifacts" / "best_recognizer.pth"
+DEFAULT_RECOGNIZER_CKPT = CNN_DIR / "recognizer.pth"
 
 
 class LPRPipeline:
