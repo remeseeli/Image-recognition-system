@@ -40,14 +40,29 @@ jobs:
             "--collect-all", "streamlit",
             "--copy-metadata", "streamlit",
             "--hidden-import", "cnn_mlp.model",
+            "--hidden-import", "cnn.pipeline",
+            "--hidden-import", "cnn.locator",
+            "--hidden-import", "cnn.recognizer",
+            "--hidden-import", "cnn.utils",
             "--hidden-import", "dataset",
             "--hidden-import", "decode",
             "--add-data", "GUI/app.py;GUI",
-            "--add-data", "cnn_mlp/outputs/best_model.pth;cnn_mlp/outputs"
+            "--add-data", "cnn_mlp/outputs/best_model.pth;cnn_mlp/outputs",
+            "--add-data", "cnn/locator.pth;cnn",
+            "--add-data", "cnn/recognizer.pth;cnn"
           )
 
           if (Test-Path "cnn_mlp/outputs/training_curves.png") {
             $pyiArgs += @("--add-data", "cnn_mlp/outputs/training_curves.png;cnn_mlp/outputs")
+          }
+          if (Test-Path "cnn/done_recognizer_model/recognizer_curves.png") {
+            $pyiArgs += @("--add-data", "cnn/done_recognizer_model/recognizer_curves.png;cnn/done_recognizer_model")
+          }
+          if (Test-Path "cnn/done_recognizer_model/recognizer_val_metrics.json") {
+            $pyiArgs += @("--add-data", "cnn/done_recognizer_model/recognizer_val_metrics.json;cnn/done_recognizer_model")
+          }
+          if (Test-Path "cnn/locator_training_histories/locatorhistory_full.json") {
+            $pyiArgs += @("--add-data", "cnn/locator_training_histories/locatorhistory_full.json;cnn/locator_training_histories")
           }
 
           pyinstaller @pyiArgs GUI/launcher.py

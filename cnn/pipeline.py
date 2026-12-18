@@ -114,6 +114,7 @@ class LPRPipeline:
             "pred_indices": rec_out["pred_indices"][0].tolist(),
             "plate_confidence": float(rec_out["plate_confidences"][0].item()),
             "plate_crop": plate_crop,
+            "char_confidences": rec_out["char_confidences"][0].tolist(),
         }
 
 
