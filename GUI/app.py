@@ -5,6 +5,8 @@ Supports both custom PyTorch architectures:
     - Two-Stage CNN (`cnn/locator.pth` + `cnn/recognizer.pth`)
 
 Reuses shared preprocessing from `dataset.py` and decoding from `decode.py`.
+
+Aarni Viljanen
 """
 import json
 import sys
