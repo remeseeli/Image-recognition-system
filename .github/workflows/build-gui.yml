@@ -38,7 +38,11 @@ jobs:
             "--name", "LicensePlateGUI",
             "--paths", ".",
             "--collect-all", "streamlit",
+            "--collect-all", "torchvision",
+            "--collect-binaries", "torch",
             "--copy-metadata", "streamlit",
+            "--copy-metadata", "torch",
+            "--copy-metadata", "torchvision",
             "--hidden-import", "cnn_mlp.model",
             "--hidden-import", "cnn.pipeline",
             "--hidden-import", "cnn.locator",
@@ -66,6 +70,12 @@ jobs:
           }
 
           pyinstaller @pyiArgs GUI/launcher.py
+
+          # Verify torchvision native C++ extension (_C*.pyd) was bundled
+          if (-not (Get-ChildItem -Path "dist/LicensePlateGUI/_internal/torchvision" -Filter "_C*.pyd" -ErrorAction SilentlyContinue)) {
+            Write-Error "torchvision native C++ extension (_C*.pyd) missing from PyInstaller bundle!"
+            exit 1
+          }
 
       - name: Zip executable bundle
         shell: pwsh
